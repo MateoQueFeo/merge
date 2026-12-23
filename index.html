@@ -31,7 +31,7 @@
   </style>
 </head>
 <body>
-  <h2>⚡  MP3 Merger</h2>
+  <h2>⚡ MP3 Merger</h2>
   <p style="font-size: 14px; color: #555;">This lightweight merger joins MP3 files directly without decoding them. It is safe for low-RAM devices and processes files instantly.</p>
 
   <div class="section">
@@ -210,20 +210,17 @@
       reader.readAsArrayBuffer(file);
     });
 
-    // Helper to strip existing ID3v2 tags from raw binary files to prevent header collisions
     async function getCleanMp3Payload(file) {
       const buffer = await file.arrayBuffer();
       const view = new DataView(buffer);
       
-      // Check for 'ID3' header at the beginning
       if (view.getUint8(0) === 0x49 && view.getUint8(1) === 0x44 && view.getUint8(2) === 0x33) {
-        // Size of ID3v2 tag is encoded in bytes 6-9 (synchsafe integer)
         const b1 = view.getUint8(6);
         const b2 = view.getUint8(7);
         const b3 = view.getUint8(8);
         const b4 = view.getUint8(9);
         const tagSize = ((b1 & 0x7f) << 21) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 7) | (b4 & 0x7f);
-        const headerSize = 10 + tagSize; // 10 byte header + payload
+        const headerSize = 10 + tagSize;
         
         return buffer.slice(headerSize);
       }
@@ -242,7 +239,6 @@
           cleanBuffers.push(cleanBytes);
         }
 
-        // Combine clean binary arrays directly in RAM
         statusEl.textContent = 'Assembling final MP3 stream...';
         const totalBytes = cleanBuffers.reduce((acc, buf) => acc + buf.byteLength, 0);
         const combinedArray = new Uint8Array(totalBytes);
@@ -255,7 +251,6 @@
 
         let finalBuffer = combinedArray.buffer;
 
-        // Apply new user metadata if specified
         const artist = artistInput.value.trim();
         const title = titleInput.value.trim();
         
@@ -276,7 +271,18 @@
           finalBuffer = writer.arrayBuffer;
         }
 
-        const safeName = (title || 'merged_audio').replace(/[\\/:*?"<>|]/g, '_');
+        // Handle the "[Artist] - [Title]" naming format
+        let downloadName = 'merged_audio';
+        if (artist && title) {
+          downloadName = `${artist} - ${title}`;
+        } else if (title) {
+          downloadName = title;
+        } else if (artist) {
+          downloadName = `${artist} - Merged Track`;
+        }
+
+        // Sanitize name for legal operating system file characters
+        const safeName = downloadName.replace(/[\\/:*?"<>|]/g, '_');
         const finalBlob = new Blob([finalBuffer], { type: 'audio/mp3' });
         const url = URL.createObjectURL(finalBlob);
         const a = document.createElement('a');
