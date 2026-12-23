@@ -164,6 +164,13 @@
     <ul id="fileList" class="track-list"></ul>
   </div>
 
+  <!-- Album Artwork Section -->
+  <div class="section">
+    <label for="artInput">Album Cover Art (JPEG, PNG, WebP, GIF):</label>
+    <input type="file" id="artInput" accept="image/jpeg, image/png, image/webp, image/gif">
+    <div id="artPreview" class="art-preview-container"></div>
+  </div>
+
   <!-- Output Metadata Section -->
   <div class="section">
     <label for="artistInput">Artist Name:</label>
@@ -175,15 +182,11 @@
     <div id="titleSuggestions" class="suggestions"></div>
   </div>
 
-  <!-- Album Artwork Section -->
-  <div class="section">
-    <label for="artInput">Album Cover Art (JPEG/PNG):</label>
-    <input type="file" id="artInput" accept="image/jpeg, image/png">
-    <div id="artPreview" class="art-preview-container"></div>
-  </div>
-
   <!-- Action Button -->
   <button id="mergeBtn" style="font-size: 16px; padding: 12px;" disabled>Merge & Export MP3</button>
+  <div id="progressContainer" style="display: none; margin-top: 15px; background: #e2e8f0; border-radius: 4px; overflow: hidden; height: 12px; width: 100%;">
+    <div id="progressBar" style="background: #0066cc; width: 0%; height: 100%; transition: width 0.2s ease;"></div>
+  </div>
   <div id="status">No files loaded.</div>
 </div>
 
@@ -201,6 +204,8 @@
     const artPreview = document.getElementById('artPreview');
     const mergeBtn = document.getElementById('mergeBtn');
     const statusEl = document.getElementById('status');
+    const progressContainer = document.getElementById('progressContainer');
+    const progressBar = document.getElementById('progressBar');
 
     let selectedFiles = [];
     let selectedArtBuffer = null;
@@ -365,7 +370,9 @@
 
     mergeBtn.addEventListener('click', async () => {
       mergeBtn.disabled = true;
-      statusEl.textContent = 'Merging files instantly...';
+      statusEl.textContent = 'Merging files...';
+      progressContainer.style.display = 'block';
+      progressBar.style.width = '0%';
 
       try {
         const cleanBuffers = [];
@@ -374,9 +381,14 @@
           statusEl.textContent = `Cleaning tracks: ${i + 1}/${selectedFiles.length}...`;
           const cleanBytes = await getCleanMp3Payload(selectedFiles[i]);
           cleanBuffers.push(cleanBytes);
+          
+          // Set progress up to 70% during the file processing phase
+          const progressPercent = Math.round(((i + 1) / selectedFiles.length) * 70);
+          progressBar.style.width = `${progressPercent}%`;
         }
 
         statusEl.textContent = 'Assembling final MP3 stream...';
+        progressBar.style.width = '80%';
         const totalBytes = cleanBuffers.reduce((acc, buf) => acc + buf.byteLength, 0);
         const combinedArray = new Uint8Array(totalBytes);
         
@@ -393,6 +405,7 @@
         
         if (artist || title || selectedArtBuffer) {
           statusEl.textContent = 'Writing metadata tags...';
+          progressBar.style.width = '90%';
           const writer = new ID3Writer(finalBuffer);
           if (title) writer.setFrame('TIT2', title);
           if (artist) writer.setFrame('TPE1', [artist]);
@@ -423,18 +436,26 @@
         const safeName = downloadName.replace(/[\\/:*?"<>|]/g, '_');
         const finalBlob = new Blob([finalBuffer], { type: 'audio/mp3' });
 
-        const url = URL.createObjectURL(finalBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${safeName}.mp3`;
-        a.click();
-        URL.revokeObjectURL(url);
-
+        progressBar.style.width = '100%';
         statusEl.textContent = 'Success! File downloaded instantly.';
+
+        setTimeout(() => {
+          const url = URL.createObjectURL(finalBlob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${safeName}.mp3`;
+          a.click();
+          URL.revokeObjectURL(url);
+          progressContainer.style.display = 'none';
+        }, 300);
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
       } finally {
         mergeBtn.disabled = false;
+        // Hide the progress bar after 2 seconds if there's an error
+        if (statusEl.textContent.startsWith('Error:')) {
+          setTimeout(() => { progressContainer.style.display = 'none'; }, 2000);
+        }
       }
     });
 </script>
