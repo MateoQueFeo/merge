@@ -2,24 +2,31 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>MP3 Merger with Album Art</title>
+  <title>MP3 Merger & Metadata Tagger</title>
   <!-- LameJS for MP3 Encoding -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.all.min.js"></script>
-  <!-- Browser-ID3-Writer for embedding Album Art -->
+  <!-- Browser-ID3-Writer for writing ID3 tags & Artwork -->
   <script src="https://cdn.jsdelivr.net/npm/browser-id3-writer@4.4.0/dist/browser-id3-writer.min.js"></script>
+  <!-- jsmediatags for reading existing ID3 tags -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.5; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin: 40px auto; padding: 20px; line-height: 1.5; color: #222; }
     .section { border: 1px solid #ddd; border-radius: 8px; padding: 20px; background: #fafafa; margin-bottom: 20px; }
     h3 { margin-top: 0; }
-    button { background: #0066cc; color: #fff; border: none; padding: 10px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; width: 100%; }
-    button:disabled { background: #ccc; cursor: not-allowed; }
-    #status { margin-top: 15px; font-weight: bold; color: #333; }
-    ol { padding-left: 20px; }
+    label { display: block; font-weight: 600; margin-top: 12px; margin-bottom: 4px; }
+    input[type="text"] { width: 100%; padding: 8px 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 14px; }
+    .suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip { background: #e6f0fa; color: #0052a3; border: 1px solid #b3d4f5; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+    .chip:hover { background: #cce2f7; }
+    button#mergeBtn { background: #0066cc; color: #fff; border: none; padding: 12px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; width: 100%; }
+    button#mergeBtn:disabled { background: #ccc; cursor: not-allowed; }
+    #status { margin-top: 15px; font-weight: bold; }
+    ol { padding-left: 20px; margin-bottom: 0; }
   </style>
 </head>
 <body>
   <h2>🎵 MP3 Audio Merger & Tagger</h2>
-  
+
   <div class="section">
     <h3>1. Audio Files</h3>
     <input type="file" id="fileInput" multiple accept="audio/mp3, audio/*">
@@ -27,7 +34,18 @@
   </div>
 
   <div class="section">
-    <h3>2. Album Art (Optional)</h3>
+    <h3>2. Track Metadata</h3>
+    <label for="artistInput">Artist</label>
+    <input type="text" id="artistInput" placeholder="Enter or select a suggested artist">
+    <div id="artistSuggestions" class="suggestions"></div>
+
+    <label for="titleInput">Title</label>
+    <input type="text" id="titleInput" placeholder="Enter or select a suggested title">
+    <div id="titleSuggestions" class="suggestions"></div>
+  </div>
+
+  <div class="section">
+    <h3>3. Album Art (Optional)</h3>
     <input type="file" id="artInput" accept="image/jpeg, image/png">
     <div id="artPreview" style="margin-top: 10px;"></div>
   </div>
@@ -38,42 +56,83 @@
   <script>
     const fileInput = document.getElementById('fileInput');
     const fileListEl = document.getElementById('fileList');
+    const artistInput = document.getElementById('artistInput');
+    const titleInput = document.getElementById('titleInput');
+    const artistSuggestionsEl = document.getElementById('artistSuggestions');
+    const titleSuggestionsEl = document.getElementById('titleSuggestions');
     const artInput = document.getElementById('artInput');
     const artPreview = document.getElementById('artPreview');
     const mergeBtn = document.getElementById('mergeBtn');
     const statusEl = document.getElementById('status');
-    
+
     let selectedFiles = [];
     let selectedArtBuffer = null;
-    let selectedArtMime = '';
 
-    // Handle audio file selection
-    fileInput.addEventListener('change', (e) => {
+    function readFileTags(file) {
+      return new Promise((resolve) => {
+        window.jsmediatags.read(file, {
+          onSuccess: (tag) => resolve({
+            artist: tag.tags.artist ? tag.tags.artist.trim() : '',
+            title: tag.tags.title ? tag.tags.title.trim() : ''
+          }),
+          onError: () => resolve({ artist: '', title: '' })
+        });
+      });
+    }
+
+    function renderChips(container, values, targetInput) {
+      container.innerHTML = '';
+      values.forEach((val) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip';
+        chip.textContent = val;
+        chip.addEventListener('click', () => { targetInput.value = val; });
+        container.appendChild(chip);
+      });
+    }
+
+    // Handle audio file selection & extract ID3 suggestions
+    fileInput.addEventListener('change', async (e) => {
       selectedFiles = Array.from(e.target.files);
-      fileListEl.innerHTML = selectedFiles.map(f => `<li>${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)</li>`).join('');
+      fileListEl.innerHTML = selectedFiles
+        .map(f => `<li>${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)</li>`)
+        .join('');
       mergeBtn.disabled = selectedFiles.length < 2;
+
+      if (!selectedFiles.length) return;
+
+      statusEl.textContent = 'Reading metadata from selected files...';
+      const tagResults = await Promise.all(selectedFiles.map(readFileTags));
+
+      const uniqueArtists = [...new Set(tagResults.map(t => t.artist).filter(Boolean))];
+      const uniqueTitles = [...new Set(
+        tagResults.map((t, i) => t.title || selectedFiles[i].name.replace(/\.mp3$/i, ''))
+      )];
+
+      // Pre-fill inputs with the first detected values
+      if (uniqueArtists.length && !artistInput.value) artistInput.value = uniqueArtists[0];
+      if (uniqueTitles.length && !titleInput.value) titleInput.value = uniqueTitles[0];
+
+      renderChips(artistSuggestionsEl, uniqueArtists, artistInput);
+      renderChips(titleSuggestionsEl, uniqueTitles, titleInput);
+      statusEl.textContent = `${selectedFiles.length} files ready.`;
     });
 
-    // Handle artwork file selection and read as ArrayBuffer
+    // Handle artwork file selection
     artInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) {
         selectedArtBuffer = null;
-        selectedArtMime = '';
         artPreview.innerHTML = '';
         return;
       }
-      
-      selectedArtMime = file.type;
       const reader = new FileReader();
-      
-      reader.onload = function(evt) {
+      reader.onload = (evt) => {
         selectedArtBuffer = evt.target.result;
-        // Display a small thumbnail preview
-        const blob = new Blob([selectedArtBuffer], { type: selectedArtMime });
+        const blob = new Blob([selectedArtBuffer], { type: file.type });
         artPreview.innerHTML = `<img src="${URL.createObjectURL(blob)}" style="max-width: 120px; max-height: 120px; border-radius: 4px; border: 1px solid #ccc;">`;
       };
-      
       reader.readAsArrayBuffer(file);
     });
 
@@ -83,16 +142,13 @@
       const decodedBuffers = [];
 
       try {
-        // Step 1: Decode Audio files
         for (let i = 0; i < selectedFiles.length; i++) {
           statusEl.textContent = `Decoding file ${i + 1} of ${selectedFiles.length}: ${selectedFiles[i].name}...`;
           const arrayBuf = await selectedFiles[i].arrayBuffer();
-          const decoded = await audioCtx.decodeAudioData(arrayBuf);
-          decodedBuffers.push(decoded);
+          decodedBuffers.push(await audioCtx.decodeAudioData(arrayBuf));
         }
 
-        // Step 2: Concat buffers
-        statusEl.textContent = "Merging audio tracks...";
+        statusEl.textContent = 'Merging audio tracks...';
         const totalLength = decodedBuffers.reduce((acc, buf) => acc + buf.length, 0);
         const sampleRate = decodedBuffers[0].sampleRate;
         const numChannels = Math.min(2, decodedBuffers[0].numberOfChannels);
@@ -108,8 +164,7 @@
           }
         }
 
-        // Step 3: Encode Raw PCM to MP3 format
-        statusEl.textContent = "Encoding to MP3...";
+        statusEl.textContent = 'Encoding to MP3...';
         const mp3encoder = new lamejs.Mp3Encoder(numChannels, sampleRate, 128);
         const mp3Data = [];
 
@@ -132,44 +187,49 @@
         for (let i = 0; i < totalLength; i += sampleBlockSize) {
           const leftChunk = left.subarray(i, i + sampleBlockSize);
           const rightChunk = numChannels === 2 ? right.subarray(i, i + sampleBlockSize) : leftChunk;
-          const mp3buf = numChannels === 2 ? mp3encoder.encodeBuffer(leftChunk, rightChunk) : mp3encoder.encodeBuffer(leftChunk);
+          const mp3buf = numChannels === 2
+            ? mp3encoder.encodeBuffer(leftChunk, rightChunk)
+            : mp3encoder.encodeBuffer(leftChunk);
           if (mp3buf.length > 0) mp3Data.push(mp3buf);
         }
 
         const endBuf = mp3encoder.flush();
         if (endBuf.length > 0) mp3Data.push(endBuf);
 
-        // Flatten chunks to a single Uint8Array for tagging
-        const blobRaw = new Blob(mp3Data, { type: 'audio/mp3' });
-        const rawAudioBuffer = await blobRaw.arrayBuffer();
+        const rawAudioBuffer = await new Blob(mp3Data, { type: 'audio/mp3' }).arrayBuffer();
 
-        // Step 4: Add ID3 Metadata & Artwork
+        // Write ID3 metadata if any fields or artwork are provided
+        const artist = artistInput.value.trim();
+        const title = titleInput.value.trim();
         let finalBuffer = rawAudioBuffer;
-        if (selectedArtBuffer) {
-          statusEl.textContent = "Embedding artwork metadata...";
+
+        if (artist || title || selectedArtBuffer) {
+          statusEl.textContent = 'Embedding ID3 tags...';
           const writer = new ID3Writer(rawAudioBuffer);
-          
-          writer.setFrame('APIC', {
-            type: 3, // Cover (front)
-            data: selectedArtBuffer,
-            description: 'Cover',
-            usePictureTypeHeader: true
-          });
-          
+          if (title) writer.setFrame('TIT2', title);
+          if (artist) writer.setFrame('TPE1', [artist]);
+          if (selectedArtBuffer) {
+            writer.setFrame('APIC', {
+              type: 3,
+              data: selectedArtBuffer,
+              description: 'Cover',
+              usePictureTypeHeader: true
+            });
+          }
           writer.addTag();
           finalBuffer = writer.arrayBuffer;
         }
 
-        // Step 5: Export & Download File
+        const safeName = (title || 'merged_audio').replace(/[\\/:*?"<>|]/g, '_');
         const finalBlob = new Blob([finalBuffer], { type: 'audio/mp3' });
         const url = URL.createObjectURL(finalBlob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = "merged_tagged_audio.mp3";
+        a.download = `${safeName}.mp3`;
         a.click();
         URL.revokeObjectURL(url);
 
-        statusEl.textContent = "Successfully merged and tagged! Download started.";
+        statusEl.textContent = 'Merge complete! Download started.';
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
       } finally {
