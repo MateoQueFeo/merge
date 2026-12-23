@@ -18,10 +18,18 @@
     .suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .chip { background: #e6f0fa; color: #0052a3; border: 1px solid #b3d4f5; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
     .chip:hover { background: #cce2f7; }
+    .sort-controls { display: flex; gap: 10px; margin: 10px 0; }
+    .sort-btn { background: #f0f0f0; border: 1px solid #ccc; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+    .sort-btn:hover { background: #e4e4e4; }
+    .track-list { list-style: none; padding: 0; margin: 15px 0 0 0; }
+    .track-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #fff; border: 1px solid #e0e0e0; margin-bottom: 6px; border-radius: 4px; }
+    .track-info { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
+    .track-actions { display: flex; gap: 4px; }
+    .action-btn { background: #f9f9f9; border: 1px solid #ccc; border-radius: 4px; padding: 2px 6px; cursor: pointer; font-size: 12px; }
+    .action-btn:hover { background: #eaeaea; }
     button#mergeBtn { background: #0066cc; color: #fff; border: none; padding: 12px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; width: 100%; }
     button#mergeBtn:disabled { background: #ccc; cursor: not-allowed; }
     #status { margin-top: 15px; font-weight: bold; }
-    ol { padding-left: 20px; margin-bottom: 0; }
   </style>
 </head>
 <body>
@@ -30,7 +38,14 @@
   <div class="section">
     <h3>1. Audio Files</h3>
     <input type="file" id="fileInput" multiple accept="audio/mp3, audio/*">
-    <ol id="fileList"></ol>
+    
+    <div class="sort-controls">
+      <button class="sort-btn" id="sortAscBtn">🔤 Sort A-Z</button>
+      <button class="sort-btn" id="sortDescBtn">🔤 Sort Z-A</button>
+      <button class="sort-btn" id="sortSizeBtn">⚖️ Sort by Size</button>
+    </div>
+
+    <ul id="fileList" class="track-list"></ul>
   </div>
 
   <div class="section">
@@ -56,6 +71,9 @@
   <script>
     const fileInput = document.getElementById('fileInput');
     const fileListEl = document.getElementById('fileList');
+    const sortAscBtn = document.getElementById('sortAscBtn');
+    const sortDescBtn = document.getElementById('sortDescBtn');
+    const sortSizeBtn = document.getElementById('sortSizeBtn');
     const artistInput = document.getElementById('artistInput');
     const titleInput = document.getElementById('titleInput');
     const artistSuggestionsEl = document.getElementById('artistSuggestions');
@@ -92,16 +110,54 @@
       });
     }
 
-    // Handle audio file selection & extract ID3 suggestions
-    fileInput.addEventListener('change', async (e) => {
-      selectedFiles = Array.from(e.target.files);
-      fileListEl.innerHTML = selectedFiles
-        .map(f => `<li>${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)</li>`)
-        .join('');
+    function moveTrack(index, direction) {
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= selectedFiles.length) return;
+      
+      const temp = selectedFiles[index];
+      selectedFiles[index] = selectedFiles[targetIndex];
+      selectedFiles[targetIndex] = temp;
+      
+      renderFileList();
+    }
+
+    function renderFileList() {
+      fileListEl.innerHTML = '';
+      selectedFiles.forEach((file, index) => {
+        const li = document.createElement('li');
+        li.className = 'track-item';
+        
+        const info = document.createElement('span');
+        info.className = 'track-info';
+        info.textContent = `${index + 1}. ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+        
+        const actions = document.createElement('div');
+        actions.className = 'track-actions';
+        
+        const upBtn = document.createElement('button');
+        upBtn.className = 'action-btn';
+        upBtn.innerHTML = '⬆️';
+        upBtn.disabled = index === 0;
+        upBtn.addEventListener('click', () => moveTrack(index, -1));
+        
+        const downBtn = document.createElement('button');
+        downBtn.className = 'action-btn';
+        downBtn.innerHTML = '⬇️';
+        downBtn.disabled = index === selectedFiles.length - 1;
+        downBtn.addEventListener('click', () => moveTrack(index, 1));
+        
+        actions.appendChild(upBtn);
+        actions.appendChild(downBtn);
+        li.appendChild(info);
+        li.appendChild(actions);
+        fileListEl.appendChild(li);
+      });
+
       mergeBtn.disabled = selectedFiles.length < 2;
+    }
 
+    async function extractMetadataSuggestions() {
       if (!selectedFiles.length) return;
-
       statusEl.textContent = 'Reading metadata from selected files...';
       const tagResults = await Promise.all(selectedFiles.map(readFileTags));
 
@@ -110,13 +166,35 @@
         tagResults.map((t, i) => t.title || selectedFiles[i].name.replace(/\.mp3$/i, ''))
       )];
 
-      // Pre-fill inputs with the first detected values
       if (uniqueArtists.length && !artistInput.value) artistInput.value = uniqueArtists[0];
       if (uniqueTitles.length && !titleInput.value) titleInput.value = uniqueTitles[0];
 
       renderChips(artistSuggestionsEl, uniqueArtists, artistInput);
       renderChips(titleSuggestionsEl, uniqueTitles, titleInput);
       statusEl.textContent = `${selectedFiles.length} files ready.`;
+    }
+
+    // Handlers for sorting controls
+    sortAscBtn.addEventListener('click', () => {
+      selectedFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      renderFileList();
+    });
+
+    sortDescBtn.addEventListener('click', () => {
+      selectedFiles.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' }));
+      renderFileList();
+    });
+
+    sortSizeBtn.addEventListener('click', () => {
+      selectedFiles.sort((a, b) => b.size - a.size);
+      renderFileList();
+    });
+
+    // Handle audio file selection
+    fileInput.addEventListener('change', async (e) => {
+      selectedFiles = Array.from(e.target.files);
+      renderFileList();
+      await extractMetadataSuggestions();
     });
 
     // Handle artwork file selection
@@ -198,7 +276,6 @@
 
         const rawAudioBuffer = await new Blob(mp3Data, { type: 'audio/mp3' }).arrayBuffer();
 
-        // Write ID3 metadata if any fields or artwork are provided
         const artist = artistInput.value.trim();
         const title = titleInput.value.trim();
         let finalBuffer = rawAudioBuffer;
