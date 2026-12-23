@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>MP3 Merger</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.all.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.5; }
+    .dropzone { border: 2px dashed #999; border-radius: 8px; padding: 30px; text-align: center; background: #fafafa; margin-bottom: 20px; }
+    button { background: #0066cc; color: #fff; border: none; padding: 10px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    #status { margin-top: 15px; font-weight: bold; }
+    ol { margin: 15px 0; padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <h2>🎵 MP3 Audio Merger</h2>
+  <div class="dropzone">
+    <input type="file" id="fileInput" multiple accept="audio/mp3, audio/*">
+    <p>Select multiple MP3 files in sequence</p>
+  </div>
+  <ol id="fileList"></ol>
+  <button id="mergeBtn" disabled>Merge & Download</button>
+  <div id="status"></div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const fileListEl = document.getElementById('fileList');
+    const mergeBtn = document.getElementById('mergeBtn');
+    const statusEl = document.getElementById('status');
+    let selectedFiles = [];
+
+    fileInput.addEventListener('change', (e) => {
+      selectedFiles = Array.from(e.target.files);
+      fileListEl.innerHTML = selectedFiles.map(f => `<li>${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)</li>`).join('');
+      mergeBtn.disabled = selectedFiles.length < 2;
+      statusEl.textContent = selectedFiles.length ? `${selectedFiles.length} files selected.` : '';
+    });
+
+    mergeBtn.addEventListener('click', async () => {
+      mergeBtn.disabled = true;
+      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const decodedBuffers = [];
+
+      try {
+        for (let i = 0; i < selectedFiles.length; i++) {
+          statusEl.textContent = `Decoding file ${i + 1} of ${selectedFiles.length}: ${selectedFiles[i].name}...`;
+          const arrayBuf = await selectedFiles[i].arrayBuffer();
+          const decoded = await audioCtx.decodeAudioData(arrayBuf);
+          decodedBuffers.push(decoded);
+        }
+
+        statusEl.textContent = "Merging audio channels...";
+        const totalLength = decodedBuffers.reduce((acc, buf) => acc + buf.length, 0);
+        const sampleRate = decodedBuffers[0].sampleRate;
+        const numChannels = Math.min(2, decodedBuffers[0].numberOfChannels);
+
+        const mergedBuffer = audioCtx.createBuffer(numChannels, totalLength, sampleRate);
+        for (let ch = 0; ch < numChannels; ch++) {
+          const channelData = mergedBuffer.getChannelData(ch);
+          let offset = 0;
+          for (const buf of decodedBuffers) {
+            const src = buf.numberOfChannels > ch ? buf.getChannelData(ch) : buf.getChannelData(0);
+            channelData.set(src, offset);
+            offset += buf.length;
+          }
+        }
+
+        statusEl.textContent = "Encoding to MP3...";
+        const mp3encoder = new lamejs.Mp3Encoder(numChannels, sampleRate, 128);
+        const mp3Data = [];
+
+        const left = new Int16Array(totalLength);
+        const leftFloat = mergedBuffer.getChannelData(0);
+        for (let i = 0; i < totalLength; i++) {
+          left[i] = Math.max(-1, Math.min(1, leftFloat[i])) * 0x7FFF;
+        }
+
+        let right = left;
+        if (numChannels === 2) {
+          right = new Int16Array(totalLength);
+          const rightFloat = mergedBuffer.getChannelData(1);
+          for (let i = 0; i < totalLength; i++) {
+            right[i] = Math.max(-1, Math.min(1, rightFloat[i])) * 0x7FFF;
+          }
+        }
+
+        const sampleBlockSize = 1152;
+        for (let i = 0; i < totalLength; i += sampleBlockSize) {
+          const leftChunk = left.subarray(i, i + sampleBlockSize);
+          const rightChunk = numChannels === 2 ? right.subarray(i, i + sampleBlockSize) : leftChunk;
+          const mp3buf = numChannels === 2 ? mp3encoder.encodeBuffer(leftChunk, rightChunk) : mp3encoder.encodeBuffer(leftChunk);
+          if (mp3buf.length > 0) mp3Data.push(mp3buf);
+        }
+
+        const endBuf = mp3encoder.flush();
+        if (endBuf.length > 0) mp3Data.push(endBuf);
+
+        const blob = new Blob(mp3Data, { type: 'audio/mp3' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = "merged_audio.mp3";
+        a.click();
+        URL.revokeObjectURL(url);
+
+        statusEl.textContent = "Merge complete! Download started.";
+      } catch (err) {
+        statusEl.textContent = `Error during merge: ${err.message}`;
+      } finally {
+        mergeBtn.disabled = false;
+        audioCtx.close();
+      }
+    });
+  </script>
+</body>
+</html>
