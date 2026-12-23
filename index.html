@@ -2,9 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>MP3 Merger & Metadata Tagger</title>
-  <!-- LameJS for MP3 Encoding -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.all.min.js"></script>
+  <title>Chromebook-Optimized MP3 Merger</title>
   <!-- Browser-ID3-Writer for writing ID3 tags & Artwork -->
   <script src="https://cdn.jsdelivr.net/npm/browser-id3-writer@4.4.0/dist/browser-id3-writer.min.js"></script>
   <!-- jsmediatags for reading existing ID3 tags -->
@@ -27,13 +25,14 @@
     .track-actions { display: flex; gap: 4px; }
     .action-btn { background: #f9f9f9; border: 1px solid #ccc; border-radius: 4px; padding: 2px 6px; cursor: pointer; font-size: 12px; }
     .action-btn:hover { background: #eaeaea; }
-    button#mergeBtn { background: #0066cc; color: #fff; border: none; padding: 12px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; width: 100%; }
+    button#mergeBtn { background: #008060; color: #fff; border: none; padding: 12px 20px; border-radius: 4px; font-size: 16px; cursor: pointer; width: 100%; font-weight: bold; }
     button#mergeBtn:disabled { background: #ccc; cursor: not-allowed; }
-    #status { margin-top: 15px; font-weight: bold; }
+    #status { margin-top: 15px; font-weight: bold; color: #008060; }
   </style>
 </head>
 <body>
-  <h2>🎵 MP3 Audio Merger & Tagger</h2>
+  <h2>⚡ Chromebook-Optimized MP3 Merger</h2>
+  <p style="font-size: 14px; color: #555;">This lightweight merger joins MP3 files directly without decoding them. It is safe for low-RAM devices and processes files instantly.</p>
 
   <div class="section">
     <h3>1. Audio Files</h3>
@@ -65,7 +64,7 @@
     <div id="artPreview" style="margin-top: 10px;"></div>
   </div>
 
-  <button id="mergeBtn" disabled>Merge, Tag & Download</button>
+  <button id="mergeBtn" disabled>Instant Merge & Download</button>
   <div id="status"></div>
 
   <script>
@@ -158,7 +157,7 @@
 
     async function extractMetadataSuggestions() {
       if (!selectedFiles.length) return;
-      statusEl.textContent = 'Reading metadata from selected files...';
+      statusEl.textContent = 'Reading metadata...';
       const tagResults = await Promise.all(selectedFiles.map(readFileTags));
 
       const uniqueArtists = [...new Set(tagResults.map(t => t.artist).filter(Boolean))];
@@ -171,10 +170,9 @@
 
       renderChips(artistSuggestionsEl, uniqueArtists, artistInput);
       renderChips(titleSuggestionsEl, uniqueTitles, titleInput);
-      statusEl.textContent = `${selectedFiles.length} files ready.`;
+      statusEl.textContent = `${selectedFiles.length} files loaded.`;
     }
 
-    // Handlers for sorting controls
     sortAscBtn.addEventListener('click', () => {
       selectedFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
       renderFileList();
@@ -190,14 +188,12 @@
       renderFileList();
     });
 
-    // Handle audio file selection
     fileInput.addEventListener('change', async (e) => {
       selectedFiles = Array.from(e.target.files);
       renderFileList();
       await extractMetadataSuggestions();
     });
 
-    // Handle artwork file selection
     artInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) {
@@ -214,75 +210,58 @@
       reader.readAsArrayBuffer(file);
     });
 
+    // Helper to strip existing ID3v2 tags from raw binary files to prevent header collisions
+    async function getCleanMp3Payload(file) {
+      const buffer = await file.arrayBuffer();
+      const view = new DataView(buffer);
+      
+      // Check for 'ID3' header at the beginning
+      if (view.getUint8(0) === 0x49 && view.getUint8(1) === 0x44 && view.getUint8(2) === 0x33) {
+        // Size of ID3v2 tag is encoded in bytes 6-9 (synchsafe integer)
+        const b1 = view.getUint8(6);
+        const b2 = view.getUint8(7);
+        const b3 = view.getUint8(8);
+        const b4 = view.getUint8(9);
+        const tagSize = ((b1 & 0x7f) << 21) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 7) | (b4 & 0x7f);
+        const headerSize = 10 + tagSize; // 10 byte header + payload
+        
+        return buffer.slice(headerSize);
+      }
+      return buffer;
+    }
+
     mergeBtn.addEventListener('click', async () => {
       mergeBtn.disabled = true;
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const decodedBuffers = [];
+      statusEl.textContent = 'Merging files instantly...';
 
       try {
+        const cleanBuffers = [];
         for (let i = 0; i < selectedFiles.length; i++) {
-          statusEl.textContent = `Decoding file ${i + 1} of ${selectedFiles.length}: ${selectedFiles[i].name}...`;
-          const arrayBuf = await selectedFiles[i].arrayBuffer();
-          decodedBuffers.push(await audioCtx.decodeAudioData(arrayBuf));
+          statusEl.textContent = `Cleaning tracks: ${i + 1}/${selectedFiles.length}...`;
+          const cleanBytes = await getCleanMp3Payload(selectedFiles[i]);
+          cleanBuffers.push(cleanBytes);
         }
 
-        statusEl.textContent = 'Merging audio tracks...';
-        const totalLength = decodedBuffers.reduce((acc, buf) => acc + buf.length, 0);
-        const sampleRate = decodedBuffers[0].sampleRate;
-        const numChannels = Math.min(2, decodedBuffers[0].numberOfChannels);
-
-        const mergedBuffer = audioCtx.createBuffer(numChannels, totalLength, sampleRate);
-        for (let ch = 0; ch < numChannels; ch++) {
-          const channelData = mergedBuffer.getChannelData(ch);
-          let offset = 0;
-          for (const buf of decodedBuffers) {
-            const src = buf.numberOfChannels > ch ? buf.getChannelData(ch) : buf.getChannelData(0);
-            channelData.set(src, offset);
-            offset += buf.length;
-          }
+        // Combine clean binary arrays directly in RAM
+        statusEl.textContent = 'Assembling final MP3 stream...';
+        const totalBytes = cleanBuffers.reduce((acc, buf) => acc + buf.byteLength, 0);
+        const combinedArray = new Uint8Array(totalBytes);
+        
+        let offset = 0;
+        for (const buf of cleanBuffers) {
+          combinedArray.set(new Uint8Array(buf), offset);
+          offset += buf.byteLength;
         }
 
-        statusEl.textContent = 'Encoding to MP3...';
-        const mp3encoder = new lamejs.Mp3Encoder(numChannels, sampleRate, 128);
-        const mp3Data = [];
+        let finalBuffer = combinedArray.buffer;
 
-        const left = new Int16Array(totalLength);
-        const leftFloat = mergedBuffer.getChannelData(0);
-        for (let i = 0; i < totalLength; i++) {
-          left[i] = Math.max(-1, Math.min(1, leftFloat[i])) * 0x7FFF;
-        }
-
-        let right = left;
-        if (numChannels === 2) {
-          right = new Int16Array(totalLength);
-          const rightFloat = mergedBuffer.getChannelData(1);
-          for (let i = 0; i < totalLength; i++) {
-            right[i] = Math.max(-1, Math.min(1, rightFloat[i])) * 0x7FFF;
-          }
-        }
-
-        const sampleBlockSize = 1152;
-        for (let i = 0; i < totalLength; i += sampleBlockSize) {
-          const leftChunk = left.subarray(i, i + sampleBlockSize);
-          const rightChunk = numChannels === 2 ? right.subarray(i, i + sampleBlockSize) : leftChunk;
-          const mp3buf = numChannels === 2
-            ? mp3encoder.encodeBuffer(leftChunk, rightChunk)
-            : mp3encoder.encodeBuffer(leftChunk);
-          if (mp3buf.length > 0) mp3Data.push(mp3buf);
-        }
-
-        const endBuf = mp3encoder.flush();
-        if (endBuf.length > 0) mp3Data.push(endBuf);
-
-        const rawAudioBuffer = await new Blob(mp3Data, { type: 'audio/mp3' }).arrayBuffer();
-
+        // Apply new user metadata if specified
         const artist = artistInput.value.trim();
         const title = titleInput.value.trim();
-        let finalBuffer = rawAudioBuffer;
-
+        
         if (artist || title || selectedArtBuffer) {
-          statusEl.textContent = 'Embedding ID3 tags...';
-          const writer = new ID3Writer(rawAudioBuffer);
+          statusEl.textContent = 'Writing metadata tags...';
+          const writer = new ID3Writer(finalBuffer);
           if (title) writer.setFrame('TIT2', title);
           if (artist) writer.setFrame('TPE1', [artist]);
           if (selectedArtBuffer) {
@@ -306,12 +285,11 @@
         a.click();
         URL.revokeObjectURL(url);
 
-        statusEl.textContent = 'Merge complete! Download started.';
+        statusEl.textContent = 'Success! File downloaded instantly.';
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
       } finally {
         mergeBtn.disabled = false;
-        audioCtx.close();
       }
     });
   </script>
