@@ -102,7 +102,7 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 70%;
+      max-width: 60%;
       color: #e2e8f0;
     }
     .track-actions {
@@ -119,6 +119,14 @@
     }
     .action-btn:hover:not(:disabled) {
       background-color: #334155;
+    }
+    .action-btn.delete {
+      color: #ef4444;
+      border-color: #7f1d1d;
+    }
+    .action-btn.delete:hover {
+      background-color: #7f1d1d;
+      color: white;
     }
     .suggestions {
       margin-top: 8px;
@@ -151,6 +159,12 @@
       display: flex;
       justify-content: center;
     }
+    .clear-btn {
+      background-color: #ef4444;
+    }
+    .clear-btn:hover {
+      background-color: #dc2626;
+    }
   </style>
 </head>
 <body>
@@ -167,6 +181,7 @@
       <button id="sortAscBtn" type="button">Sort A-Z</button>
       <button id="sortDescBtn" type="button">Sort Z-A</button>
       <button id="sortSizeBtn" type="button">Sort by Size</button>
+      <button id="clearBtn" class="clear-btn" type="button">Clear All</button>
     </div>
 
     <ul id="fileList" class="track-list"></ul>
@@ -204,6 +219,7 @@
     const sortAscBtn = document.getElementById('sortAscBtn');
     const sortDescBtn = document.getElementById('sortDescBtn');
     const sortSizeBtn = document.getElementById('sortSizeBtn');
+    const clearBtn = document.getElementById('clearBtn');
     const artistInput = document.getElementById('artistInput');
     const titleInput = document.getElementById('titleInput');
     const artistSuggestionsEl = document.getElementById('artistSuggestions');
@@ -217,11 +233,10 @@
 
     let selectedFiles = [];
     let selectedArtBuffer = null;
-    let selectedArtMimeType = ''; // FIX: Store MIME type for the album art to prevent corrupted tags
+    let selectedArtMimeType = ''; 
 
     function readFileTags(file) {
       return new Promise((resolve) => {
-        // FIX: Safeguard against CDN loading failures (e.g. offline use)
         if (!window.jsmediatags) {
           resolve({ artist: '', title: '' });
           return;
@@ -259,6 +274,16 @@
       renderFileList();
     }
 
+    function removeTrack(index) {
+      selectedFiles.splice(index, 1);
+      renderFileList();
+      extractMetadataSuggestions();
+      if (selectedFiles.length === 0) {
+        fileInput.value = '';
+        statusEl.textContent = 'No files loaded.';
+      }
+    }
+
     function renderFileList() {
       fileListEl.innerHTML = '';
       selectedFiles.forEach((file, index) => {
@@ -283,9 +308,15 @@
         downBtn.innerHTML = '⬇️';
         downBtn.disabled = index === selectedFiles.length - 1;
         downBtn.addEventListener('click', () => moveTrack(index, 1));
+
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'action-btn delete';
+        removeBtn.innerHTML = '🗑️';
+        removeBtn.addEventListener('click', () => removeTrack(index));
         
         actions.appendChild(upBtn);
         actions.appendChild(downBtn);
+        actions.appendChild(removeBtn);
         li.appendChild(info);
         li.appendChild(actions);
         fileListEl.appendChild(li);
@@ -295,7 +326,11 @@
     }
 
     async function extractMetadataSuggestions() {
-      if (!selectedFiles.length) return;
+      if (!selectedFiles.length) {
+        artistSuggestionsEl.innerHTML = '';
+        titleSuggestionsEl.innerHTML = '';
+        return;
+      }
       statusEl.textContent = 'Reading metadata...';
       const tagResults = await Promise.all(selectedFiles.map(readFileTags));
 
@@ -327,8 +362,18 @@
       renderFileList();
     });
 
+    clearBtn.addEventListener('click', () => {
+      selectedFiles = [];
+      fileInput.value = '';
+      renderFileList();
+      extractMetadataSuggestions();
+      statusEl.textContent = 'No files loaded.';
+    });
+
     fileInput.addEventListener('change', async (e) => {
-      selectedFiles = Array.from(e.target.files);
+      // Append files instead of overwriting to allow incremental uploads
+      const newlyAdded = Array.from(e.target.files);
+      selectedFiles = [...selectedFiles, ...newlyAdded];
       renderFileList();
       await extractMetadataSuggestions();
     });
@@ -341,7 +386,7 @@
         artPreview.innerHTML = '';
         return;
       }
-      selectedArtMimeType = file.type; // FIX: Ensure we store image MIME type (e.g., 'image/png')
+      selectedArtMimeType = file.type; 
       const reader = new FileReader();
       reader.onload = (evt) => {
         selectedArtBuffer = evt.target.result;
@@ -352,14 +397,16 @@
     });
 
     async function getCleanMp3Payload(file) {
-      const buffer = await file.arrayBuffer();
-      // FIX: Guard against extremely small files throwing RangeErrors in DataView
+      let buffer = await file.arrayBuffer();
       if (buffer.byteLength < 10) {
         return buffer;
       }
       
-      const view = new DataView(buffer);
+      let view = new DataView(buffer);
+      let offsetStart = 0;
+      let offsetEnd = buffer.byteLength;
       
+      // Strip ID3v2 Tag at the beginning
       if (view.getUint8(0) === 0x49 && view.getUint8(1) === 0x44 && view.getUint8(2) === 0x33) {
         const b1 = view.getUint8(6);
         const b2 = view.getUint8(7);
@@ -368,10 +415,21 @@
         const tagSize = ((b1 & 0x7f) << 21) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 7) | (b4 & 0x7f);
         const headerSize = 10 + tagSize;
         
-        // FIX: Ensure header size slice is within boundaries
         if (buffer.byteLength >= headerSize) {
-          return buffer.slice(headerSize);
+          offsetStart = headerSize;
         }
+      }
+
+      // Strip ID3v1 Tag at the end (128 bytes starting with "TAG" / [0x54, 0x41, 0x47])
+      if (buffer.byteLength - offsetStart >= 128) {
+        const checkIndex = buffer.byteLength - 128;
+        if (view.getUint8(checkIndex) === 0x54 && view.getUint8(checkIndex + 1) === 0x41 && view.getUint8(checkIndex + 2) === 0x47) {
+          offsetEnd = checkIndex;
+        }
+      }
+
+      if (offsetStart > 0 || offsetEnd < buffer.byteLength) {
+        return buffer.slice(offsetStart, offsetEnd);
       }
       return buffer;
     }
@@ -390,7 +448,6 @@
           const cleanBytes = await getCleanMp3Payload(selectedFiles[i]);
           cleanBuffers.push(cleanBytes);
           
-          // Set progress up to 70% during the file processing phase
           const progressPercent = Math.round(((i + 1) / selectedFiles.length) * 70);
           progressBar.style.width = `${progressPercent}%`;
         }
@@ -419,7 +476,6 @@
           if (artist) writer.setFrame('TPE1', [artist]);
 
           if (selectedArtBuffer) {
-            // FIX: Supply the required mimeType parameter to APIC options
             writer.setFrame('APIC', {
               type: 3,
               data: selectedArtBuffer,
@@ -460,7 +516,6 @@
         statusEl.textContent = `Error: ${err.message}`;
       } finally {
         mergeBtn.disabled = false;
-        // Hide the progress bar after 2 seconds if there's an error
         if (statusEl.textContent.startsWith('Error:')) {
           setTimeout(() => { progressContainer.style.display = 'none'; }, 2000);
         }
