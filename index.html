@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MP3 Merger</title>
+  <title>MP3 Merger - Optimized</title>
   <!-- Load Third-Party Libraries via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/browser-id3-writer@4.4.0/dist/browser-id3-writer.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
@@ -231,6 +231,7 @@
     const progressContainer = document.getElementById('progressContainer');
     const progressBar = document.getElementById('progressBar');
 
+    // Store tracks as objects: { file: File, artist: string, title: string }
     let selectedFiles = [];
     let selectedArtBuffer = null;
     let selectedArtMimeType = ''; 
@@ -277,7 +278,7 @@
     function removeTrack(index) {
       selectedFiles.splice(index, 1);
       renderFileList();
-      extractMetadataSuggestions();
+      updateMetadataSuggestions(); // Performance: uses cached metadata instead of re-reading
       if (selectedFiles.length === 0) {
         fileInput.value = '';
         statusEl.textContent = 'No files loaded.';
@@ -286,13 +287,13 @@
 
     function renderFileList() {
       fileListEl.innerHTML = '';
-      selectedFiles.forEach((file, index) => {
+      selectedFiles.forEach((track, index) => {
         const li = document.createElement('li');
         li.className = 'track-item';
         
         const info = document.createElement('span');
         info.className = 'track-info';
-        info.textContent = `${index + 1}. ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+        info.textContent = `${index + 1}. ${track.file.name} (${(track.file.size / 1024 / 1024).toFixed(2)} MB)`;
         
         const actions = document.createElement('div');
         actions.className = 'track-actions';
@@ -325,19 +326,16 @@
       mergeBtn.disabled = selectedFiles.length < 2;
     }
 
-    async function extractMetadataSuggestions() {
+    // Performance Optimization: Render suggestions from already-cached metadata
+    function updateMetadataSuggestions() {
       if (!selectedFiles.length) {
         artistSuggestionsEl.innerHTML = '';
         titleSuggestionsEl.innerHTML = '';
         return;
       }
-      statusEl.textContent = 'Reading metadata...';
-      const tagResults = await Promise.all(selectedFiles.map(readFileTags));
 
-      const uniqueArtists = [...new Set(tagResults.map(t => t.artist).filter(Boolean))];
-      const uniqueTitles = [...new Set(
-        tagResults.map((t, i) => t.title || selectedFiles[i].name.replace(/\.mp3$/i, ''))
-      )];
+      const uniqueArtists = [...new Set(selectedFiles.map(t => t.artist).filter(Boolean))];
+      const uniqueTitles = [...new Set(selectedFiles.map(t => t.title).filter(Boolean))];
 
       if (uniqueArtists.length && !artistInput.value) artistInput.value = uniqueArtists[0];
       if (uniqueTitles.length && !titleInput.value) titleInput.value = uniqueTitles[0];
@@ -348,34 +346,47 @@
     }
 
     sortAscBtn.addEventListener('click', () => {
-      selectedFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      selectedFiles.sort((a, b) => a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: 'base' }));
       renderFileList();
     });
 
     sortDescBtn.addEventListener('click', () => {
-      selectedFiles.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' }));
+      selectedFiles.sort((a, b) => b.file.name.localeCompare(a.file.name, undefined, { numeric: true, sensitivity: 'base' }));
       renderFileList();
     });
 
     sortSizeBtn.addEventListener('click', () => {
-      selectedFiles.sort((a, b) => b.size - a.size);
+      selectedFiles.sort((a, b) => b.file.size - a.file.size);
       renderFileList();
     });
 
     clearBtn.addEventListener('click', () => {
-      selectedFiles = [];
-      fileInput.value = '';
-      renderFileList();
-      extractMetadataSuggestions();
-      statusEl.textContent = 'No files loaded.';
+      if (selectedFiles.length === 0 || confirm("Are you sure you want to clear all loaded tracks?")) {
+        selectedFiles = [];
+        fileInput.value = '';
+        renderFileList();
+        updateMetadataSuggestions();
+        statusEl.textContent = 'No files loaded.';
+      }
     });
 
     fileInput.addEventListener('change', async (e) => {
-      // Append files instead of overwriting to allow incremental uploads
       const newlyAdded = Array.from(e.target.files);
-      selectedFiles = [...selectedFiles, ...newlyAdded];
+      statusEl.textContent = 'Reading metadata...';
+      
+      // Extract metadata ONLY for newly added files
+      const newTracks = await Promise.all(newlyAdded.map(async (file) => {
+        const tags = await readFileTags(file);
+        return {
+          file: file,
+          artist: tags.artist,
+          title: tags.title || file.name.replace(/\.mp3$/i, '')
+        };
+      }));
+
+      selectedFiles = [...selectedFiles, ...newTracks];
       renderFileList();
-      await extractMetadataSuggestions();
+      updateMetadataSuggestions();
     });
 
     artInput.addEventListener('change', (e) => {
@@ -397,30 +408,36 @@
     });
 
     async function getCleanMp3Payload(file) {
-      let buffer = await file.arrayBuffer();
+      const buffer = await file.arrayBuffer();
       if (buffer.byteLength < 10) {
         return buffer;
       }
       
-      let view = new DataView(buffer);
+      const view = new DataView(buffer);
       let offsetStart = 0;
       let offsetEnd = buffer.byteLength;
       
       // Strip ID3v2 Tag at the beginning
       if (view.getUint8(0) === 0x49 && view.getUint8(1) === 0x44 && view.getUint8(2) === 0x33) {
+        const flags = view.getUint8(5);
         const b1 = view.getUint8(6);
         const b2 = view.getUint8(7);
         const b3 = view.getUint8(8);
         const b4 = view.getUint8(9);
         const tagSize = ((b1 & 0x7f) << 21) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 7) | (b4 & 0x7f);
-        const headerSize = 10 + tagSize;
+        
+        let headerSize = 10 + tagSize;
+        // Check for ID3v2.4 optional footer presence (bit 4 of flags is set)
+        if ((flags & 0x10) !== 0) {
+          headerSize += 10;
+        }
         
         if (buffer.byteLength >= headerSize) {
           offsetStart = headerSize;
         }
       }
 
-      // Strip ID3v1 Tag at the end (128 bytes starting with "TAG" / [0x54, 0x41, 0x47])
+      // Strip ID3v1 Tag at the end (128 bytes starting with "TAG")
       if (buffer.byteLength - offsetStart >= 128) {
         const checkIndex = buffer.byteLength - 128;
         if (view.getUint8(checkIndex) === 0x54 && view.getUint8(checkIndex + 1) === 0x41 && view.getUint8(checkIndex + 2) === 0x47) {
@@ -443,9 +460,10 @@
       try {
         const cleanBuffers = [];
 
+        // Clean & read payloads
         for (let i = 0; i < selectedFiles.length; i++) {
           statusEl.textContent = `Cleaning tracks: ${i + 1}/${selectedFiles.length}...`;
-          const cleanBytes = await getCleanMp3Payload(selectedFiles[i]);
+          const cleanBytes = await getCleanMp3Payload(selectedFiles[i].file);
           cleanBuffers.push(cleanBytes);
           
           const progressPercent = Math.round(((i + 1) / selectedFiles.length) * 70);
@@ -458,9 +476,12 @@
         const combinedArray = new Uint8Array(totalBytes);
         
         let offset = 0;
-        for (const buf of cleanBuffers) {
+        for (let i = 0; i < cleanBuffers.length; i++) {
+          const buf = cleanBuffers[i];
           combinedArray.set(new Uint8Array(buf), offset);
           offset += buf.byteLength;
+          // Memory Optimization: Clear individual arrays as soon as they've been copied
+          cleanBuffers[i] = null;
         }
 
         let finalBuffer = combinedArray.buffer;
